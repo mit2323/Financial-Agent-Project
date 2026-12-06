@@ -1,0 +1,12 @@
+langgraph
+langchain
+langchain-ollama
+langchain-google-genai
+langchain-groq
+python-dotenv
+tenacity
+pydantic
+yfinance
+tavily-python
+streamlit
+plotly

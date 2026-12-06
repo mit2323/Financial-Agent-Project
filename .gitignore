@@ -1,0 +1,19 @@
+# Secrets — never commit real API keys
+.env
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Streamlit
+.streamlit/
+
+# Generated reports (optional to keep — remove this line if you want
+# your saved reports/*.md committed as examples)
+reports/*.md
+
+# OS/editor noise
+.DS_Store
+Thumbs.db

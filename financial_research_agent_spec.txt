@@ -1,0 +1,290 @@
+====================================================================
+FINANCIAL RESEARCH AGENT — PROJECT SPECIFICATION
+====================================================================
+
+PROJECT DESCRIPTION
+--------------------------------------------------------------------
+A multi-agent AI system that produces analyst-style research briefs
+for a single stock ticker. Instead of one LLM trying to do
+everything in one shot, the work is split across specialized agents
+that each handle one part of the job and pass their findings
+forward via shared state (LangGraph).
+
+Given a ticker (e.g. "TCS"), the system:
+1. Reads recent news about the company.
+2. Pulls real financial data (revenue, margins, debt, earnings).
+3. Cross-checks news against financials to flag risks.
+4. Calculates a confidence score from checkable signals (source
+   agreement, data freshness) — not from the LLM self-reporting
+   confidence.
+5. Writes a structured brief summarizing findings, risks, and
+   confidence reasoning.
+6. Waits for human approval before saving the report as final.
+
+Output: a saved markdown/PDF report per ticker per run
+(e.g. reports/TCS_2026-07-28.md).
+
+Scope note: this is a deliberately small v1, scoped down from a
+larger "AI Investment Research Platform" idea (watchlist automation,
+sentiment agent, portfolio agent, investment-committee-style
+conflict resolution). Those are v2+ stretch goals, not part of v1.
+
+--------------------------------------------------------------------
+TECH STACK
+--------------------------------------------------------------------
+Language:            Python 3.12+
+Agent framework:      LangGraph (+ LangChain for LLM wrappers)
+LLM (primary):         Ollama — local model (e.g. qwen2.5-coder:7b
+                        or deepseek-coder-v2), free, no API key
+LLM (fallback/cloud):   Gemini (free tier) — used if local model
+                        fails or for tasks needing stronger reasoning
+News source:             Tavily API (free tier) or duckduckgo-search
+                        (zero-signup alternative) for general news
+Financial + news source: Finnhub — free tier (60 calls/min), covers
+                        both company financials and company news in
+                        one API; primary source for the Financials
+                        Agent, can also feed/cross-check News Agent
+Financial data fallback: yfinance (free, unofficial Yahoo Finance
+                        wrapper) — backup if Finnhub free tier is
+                        insufficient
+State management:       LangGraph's built-in state graph / checkpointer
+Report output:           Plain markdown file, written directly by the
+                        Report Writer node (reports/TICKER_DATE.md) —
+                        no extra library needed for v1. PDF export
+                        (markdown2 + weasyprint, or pandoc) is a
+                        Phase 5 polish item, not core.
+Interface:               CLI for v1 (no web UI required)
+
+NOTE: Polygon.io was considered and dropped — as of 2026 it has no
+free tier (rebranded to "Massive", paid-only from $99/month).
+
+--------------------------------------------------------------------
+AGENTS — ROLE, INPUT/OUTPUT, TOOLS, MODEL
+--------------------------------------------------------------------
+
+1. NEWS AGENT
+   Role:   Search for and collect recent news about the company, plus
+           a separate query for sector/industry-level news.
+   Input:  ticker, sector (from Financials Agent's company_profile)
+   Output: news_findings (company-level, list of {name, url,
+           published_date, content}), sector_news_findings
+           (sector-level, same structure)
+   Tool:   Tavily API (or duckduckgo-search as a zero-signup
+           alternative); Finnhub's news endpoint can supplement or
+           cross-check these results since it's already integrated
+           for the Financials Agent
+   Model:  Ollama (local) — simple extraction/summarization task
+
+2. FINANCIALS AGENT
+   Role:   Validate the ticker exists/is market-registered, then
+           fetch real financial data and company profile.
+   Input:  ticker
+   Output: financial_data (revenue, margins, debt ratios, earnings),
+           company_profile (sector, industry, description),
+           ticker_valid (bool)
+   Tool:   Finnhub (primary — free tier, 60 calls/min, covers
+           financials, company profile, and company news); yfinance
+           as a free fallback if Finnhub's free tier proves
+           insufficient
+   Model:  None required for the fetch itself; Ollama optionally
+           used to summarize raw numbers into plain language
+   Note:   If Finnhub/yfinance returns no data for the ticker, fail
+           fast here with "ticker not found / not market-registered"
+           before wasting calls on the News or Risk agents.
+
+3. RISK AGENT
+   Role:   Cross-reference company news, sector news, and financials
+           to flag risks (e.g. "positive news but rising debt",
+           "high volatility", "sector-wide headwinds not reflected
+           in company news").
+   Input:  news_findings, sector_news_findings, financial_data
+   Output: risk_flags (list of strings)
+   Tool:   None (pure LLM reasoning over prior state)
+   Model:  Ollama (local); fall back to Gemini if reasoning quality
+           is insufficient on local model
+
+4. CONFIDENCE NODE (logic, not an LLM agent)
+   Role:   Compute a confidence score from checkable signals —
+           source agreement across news items, and data freshness.
+           Deliberately NOT an LLM self-reported number.
+   Input:  news_findings, financial_data
+   Output: confidence_score (float), confidence_breakdown (dict)
+   Tool:   None — deterministic Python logic
+   Model:  None
+
+5. REPORT WRITER
+   Role:   Combine all prior state into a readable analyst-style brief
+           with explicit sections: Company Profile (sector/industry),
+           News Summary, Sector Context, Financial Snapshot, Risk
+           Flags, Confidence (with reasoning), and Conclusion. Writes
+           the final markdown file directly to disk.
+   Input:  company_profile, news_findings, sector_news_findings,
+           financial_data, risk_flags, confidence_score,
+           confidence_breakdown
+   Output: draft_report (markdown text) -> saved as
+           reports/TICKER_DATE.md
+   Tool:   Plain file write (open().write()) — no extra library
+           needed for v1; PDF export is a later add-on
+   Model:  Ollama (local) for v1; swap this call to Gemini if prose
+           quality needs improving — report writing benefits more
+           from a stronger model than the extraction/summarization
+           agents do, so this is a good place to A/B the two
+           providers and demonstrate routing logic has a real basis
+
+6. HUMAN APPROVAL GATE
+   Role:   Present the draft report to the user for approve/reject
+           before it's saved as a final deliverable.
+   Input:  draft_report
+   Output: human_approved (bool), approval_notes (string)
+   Tool:   CLI input prompt (y/n + optional note)
+   Model:  None
+
+--------------------------------------------------------------------
+SHARED STATE SCHEMA
+--------------------------------------------------------------------
+ticker:                 str
+ticker_valid:             bool
+company_profile:          dict         # sector, industry, description
+news_findings:             List[Source]   # company-level
+sector_news_findings:       List[Source]   # sector/industry-level
+financial_data:             dict          # revenue, margins, debt, earnings
+risk_flags:                  List[str]
+confidence_score:            float
+confidence_breakdown:        dict         # e.g. {"source_agreement": 0.8,
+                                           #       "data_freshness": 0.9}
+draft_report:                str
+human_approved:               bool
+approval_notes:               str
+
+--------------------------------------------------------------------
+NOTE — IS THIS AGENTIC RAG?
+--------------------------------------------------------------------
+Partially. The system does retrieve (News/Sector News/Financials
+agents pull external data) and generate grounded on that retrieval
+(Report Writer), which is RAG-shaped. But it's not classic RAG in
+the strict sense — there's no vector store or embedding-based
+semantic search over a document corpus; it's structured API calls
+(Finnhub, yfinance) plus a search API (Tavily), not retrieval from
+an embedded knowledge base. More accurate label: a multi-agent
+tool-orchestration pipeline with retrieval-augmented generation as
+one component, not the whole architecture.
+
+Future idea (v2+, not in current scope): true agentic re-retrieval —
+if the Risk Agent finds a weak/ambiguous signal, it decides on its
+own to send the News Agent a more specific follow-up query (e.g.
+"check for supply chain news specifically") instead of only working
+with whatever was retrieved once. This is the point where the system
+would become agentic RAG in the fuller sense.
+
+--------------------------------------------------------------------
+PHASED BUILD PLAN
+--------------------------------------------------------------------
+
+PHASE 0 — Plumbing only
+  Build the LangGraph skeleton with all 4 agent nodes as stubs
+  (dummy text output), wired in sequence, state flowing correctly.
+  No real API calls yet.
+  Deliverable: running the script produces a fake end-to-end report.
+  Goal: prove the graph wiring works before adding real data.
+
+PHASE 1 — Real data in, no intelligence yet
+  Wire in yfinance (Financials Agent) and Tavily/news search
+  (News Agent) for real. No LLM calls — just fetch and print raw
+  data into state.
+  Deliverable: entering a ticker returns real news headlines and
+  real financial numbers, unformatted.
+
+PHASE 2 — Add LLM reasoning
+  Risk Agent goes live (LLM reads real news + financials, produces
+  risk flags). Report Writer goes live (turns state into a readable
+  brief).
+  Deliverable: a genuinely readable analyst-style brief; confidence
+  still missing or hardcoded.
+
+PHASE 3 — Real confidence scoring
+  Build the Confidence Node as deterministic logic (source agreement,
+  data freshness). Feed its output into the Report Writer so the
+  brief explains why it is or isn't confident.
+  Deliverable: brief includes a confidence section, e.g.
+  "Confidence: Medium — 3/4 news sources agree, data is 2 days old."
+
+PHASE 4 — Human approval gate
+  Add approve/reject step. On approve, save report to file
+  (reports/TICKER_DATE.md). On reject, capture a note for why.
+  Deliverable: full end-to-end run produces a saved report file —
+  this is the v1 "done" milestone.
+
+PHASE 5 (stretch, optional — pick at most one)
+  - Sentiment Agent (adds a distinct signal beyond news + financials)
+  - Basic watchlist (loop over multiple tickers instead of one)
+  - Simple web UI in place of CLI
+  - Price chart in the report: Finnhub provides raw OHLCV candle data
+    and technical indicators (SMA, RSI, ATR) but no rendered charts —
+    plotting is on you. Cheapest path: matplotlib generates a PNG
+    from data the Financials Agent already fetched, Report Writer
+    embeds it into the markdown file. No new API needed. Note: some
+    candle/technical-indicator endpoints are restricted on Finnhub's
+    free tier (403 error) — verify access before committing to this.
+
+Build rule: each phase should be independently demoable. If the
+project stopped after Phase 2, it should still be something
+presentable in an interview — this is why the phases are ordered
+plumbing -> real data -> reasoning -> scoring -> approval, rather
+than building all agents fully before testing any of them.
+
+--------------------------------------------------------------------
+V1 CORRECTNESS FIXES (post-Phase 4 — do now, not v2)
+--------------------------------------------------------------------
+These aren't new features; they fix things that are fragile in the
+current design and should land before v1 is considered done.
+
+- Structured output (Pydantic) for Risk Agent. risk_agent.py parses
+  the LLM's bullet list via line.lstrip("-• ").strip() /
+  startswith(("-", "•")) — fragile if the model ever switches list
+  styles (numbered lists, bold prefixes, nested bullets), which
+  weaker models have already done elsewhere in this project. Replace
+  with .with_structured_output() and a small Pydantic model
+  (class RiskFlags(BaseModel): flags: list[str]) so the schema is
+  enforced at the API level instead of hoped for via string parsing.
+  Scope: Risk Agent only — Bull/Bear/Committee produce single prose
+  paragraphs (nothing to parse); Report Writer's section-header
+  checking is a different problem (missing sections, not malformed
+  lists) and already has its own safety net. Caveat: confirm
+  openai/gpt-oss-120b via langchain-groq reliably supports
+  tool-calling/JSON mode before assuming compatibility.
+
+--------------------------------------------------------------------
+V2 — GENUINE NEW FEATURES (correctly deferred)
+--------------------------------------------------------------------
+- MessagesState instead of string-concatenated debate transcript.
+  Right now the debate uses fixed string fields (bull_opening,
+  bear_opening, bull_rebuttal, bear_rebuttal) with a hardcoded 4-turn
+  topology, and investment_committee_node manually assembles the
+  transcript in a controlled Bull->Bear->Bull->Bear order — deliberate,
+  since bull_opening/bear_opening run in parallel and message-list
+  reducers (add_messages) don't guarantee deterministic append order
+  under concurrent writes. Adopt MessagesState when the re-search loop
+  or committee reflection loop actually needs open-ended, variable-
+  length turns — not before.
+- Re-search loop — Risk/Bull/Bear agent notices a weak or
+  contradictory signal and sends the News Agent a targeted follow-up
+  query instead of only working with the original fetch. Same idea as
+  the "agentic RAG" note above, applied to the debate framing.
+- Committee reflection — the Investment Committee can send the debate
+  back for one additional rebuttal round if the arguments feel thin.
+  Hard cap at 1 extra round ("Round 2 max") — same bounded-retry
+  discipline as everything else in this project (missing-section
+  follow-ups, LLM retry-with-backoff, etc.). No open-ended loops.
+- Persistent memory / MemorySaver — cross-session comparison ("how
+  has the thesis on this ticker changed since last week's run").
+  Genuinely differentiated, not something most portfolio projects do.
+
+--------------------------------------------------------------------
+SKIP — REDUNDANT WITH WHAT'S ALREADY BUILT
+--------------------------------------------------------------------
+- Standalone Data Visualization Agent — this is the interactive
+  candlestick + volume chart already shipped in app.py via
+  Plotly/yfinance. Making a separate "agent" out of one charting call
+  is ceremony, not architecture — keep it as the lightweight
+  Streamlit-level function it already is.
+====================================================================
