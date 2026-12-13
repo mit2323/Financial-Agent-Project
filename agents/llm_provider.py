@@ -3,6 +3,7 @@ import re
 import threading
 import tenacity
 from dotenv import load_dotenv
+from langsmith import traceable
 
 load_dotenv()
 
@@ -82,6 +83,20 @@ def _log_before_retry(retry_state: tenacity.RetryCallState) -> None:
     )
 
 
+@traceable(
+    name="LLM provider attempt",
+    run_type="chain",
+    process_inputs=lambda inputs: {
+        key: inputs[key] for key in ("provider_name", "phase", "attempt_number")
+    },
+    # The nested LangChain model call records its own response; avoid a
+    # duplicate copy on this diagnostic span.
+    process_outputs=lambda result: {"completed": True} if result is not None else {},
+)
+def _invoke_provider_attempt(provider_name, phase, attempt_number, invoke, args, kwargs):
+    return invoke(*args, **kwargs)
+
+
 class _RetryingRunnable:
     """
     Thin wrapper adding logged retry-with-backoff around any LangChain
@@ -91,9 +106,12 @@ class _RetryingRunnable:
     visible, diagnosable retry.
     """
 
-    def __init__(self, runnable, *, serialize=False, attempts=5):
+    def __init__(self, runnable, *, serialize=False, attempts=5,
+                 provider_name="unknown", phase="primary"):
         self._runnable = runnable
         self._serialize = serialize
+        self._provider_name = provider_name
+        self._phase = phase
         self._retrying = tenacity.Retrying(
             stop=tenacity.stop_after_attempt(attempts),
             retry=tenacity.retry_if_exception(_is_retryable),
@@ -105,8 +123,17 @@ class _RetryingRunnable:
     def invoke(self, *args, **kwargs):
         if self._serialize:
             with _groq_lock:
-                return self._retrying(self._runnable.invoke, *args, **kwargs)
-        return self._retrying(self._runnable.invoke, *args, **kwargs)
+                return self._invoke_with_retries(args, kwargs)
+        return self._invoke_with_retries(args, kwargs)
+
+    def _invoke_with_retries(self, args, kwargs):
+        for attempt in self._retrying:
+            with attempt:
+                return _invoke_provider_attempt(
+                    self._provider_name, self._phase,
+                    attempt.retry_state.attempt_number,
+                    self._runnable.invoke, args, kwargs,
+                )
 
 
 class _FailoverRunnable:
@@ -218,7 +245,9 @@ def get_llm(role: str = None, temperature: float = 0.2, structured_output=None):
     # TPM) even though sequential calls wouldn't have. Without this, a
     # single transient 429 crashes the entire pipeline run instead of
     # just pausing and retrying.
-    primary = _RetryingRunnable(llm, serialize=provider == "groq")
+    primary = _RetryingRunnable(
+        llm, serialize=provider == "groq", provider_name=f"{provider}:{model}",
+    )
 
     if provider == "ollama":
         # Already the fallback provider itself — nothing to fail over to.
@@ -228,7 +257,9 @@ def get_llm(role: str = None, temperature: float = 0.2, structured_output=None):
     fallback_llm = _build_raw_llm("ollama", fallback_model, temperature)
     if structured_output is not None:
         fallback_llm = fallback_llm.with_structured_output(structured_output)
-    fallback = _RetryingRunnable(fallback_llm, attempts=1)
+    fallback = _RetryingRunnable(
+        fallback_llm, attempts=1, provider_name=f"ollama:{fallback_model}", phase="fallback",
+    )
 
     return _FailoverRunnable(
         primary, fallback,

@@ -1,27 +1,25 @@
-# 📊 Financial Research Agent
+#  Financial Research Agent
 
 A multi-agent LangGraph pipeline that turns a company name or ticker into an analyst-style equity research brief — real financial data, categorized news, a deterministic risk/growth analysis, a Bull-vs-Bear debate synthesized by an Investment Committee, a computed confidence score, and a human approval gate before anything is saved.
 
 It is not a single prompt. Each stage is an independent LangGraph node with its own inputs/outputs; several stages run **in parallel**, and every LLM call automatically fails over to a local model if the primary provider's quota runs out mid-run.
 
-> ⚠️ **Disclaimer**: This is an educational/research project. Nothing it generates is personalized financial advice. Every generated report also carries this disclaimer, and reports produced on a degraded (fallback) model are flagged explicitly — see [Reliability features](#-reliability-features) below.
+
 
 ---
 
-## ✨ What it does
+## What it does
 
 Given a company name or ticker (`"tata consultancy"`, `AAPL`, `TCS.NS`, ...), it:
 
 1. Resolves the input to a real, validated ticker — disambiguating between multiple candidates rather than silently guessing (a bare name search can return unrelated companies, ETFs, or same-named entities on other exchanges).
 2. Fetches live financial fundamentals (`yfinance`) and categorized recent news across 5 angles — general, initiatives, layoffs, legal, and sector (`Tavily`).
-3. Runs risk analysis, growth-catalyst analysis, a Bull vs. Bear debate, and a deterministic confidence score **concurrently**.
+3. Runs risk analysis, growth-catalyst analysis, a Bull vs. Bear debate, and a deterministic confidence score concurrently.
 4. Has the debate synthesized by an Investment Committee into a numeric lean score, which is deterministically mapped to a **Favorable / Cautious / Avoid** stance in code — not chosen by the LLM directly.
 5. Assembles a full markdown brief: Executive Summary, Company Profile, News Summary, Sector Context, Financial Snapshot (with a full metrics table), Risk Flags, Growth Catalysts, Confidence, the Bull/Bear transcript, and the Conclusion.
 6. Pauses for **explicit human approval** before saving anything to disk.
 
----
-
-## 🧱 Tech stack
+## Tech stack
 
 | Layer | Choice |
 |---|---|
@@ -212,6 +210,34 @@ BEAR_AGENT_MODEL=openai/gpt-oss-120b
 INVESTMENT_COMMITTEE_LLM_PROVIDER=groq
 INVESTMENT_COMMITTEE_MODEL=openai/gpt-oss-120b
 ```
+
+### Optional: LangSmith tracing
+
+Create a LangSmith API key, then add the following to `.env` to enable
+tracing for both the CLI and Streamlit app:
+
+```env
+LANGSMITH_TRACING=true
+LANGSMITH_API_KEY=your_langsmith_key
+LANGSMITH_PROJECT=financial-research-agent
+```
+
+Run a research brief and open the project in LangSmith's Tracing view.
+The LangGraph run contains node and LangChain model traces, plus a separate
+**Tavily news search** span for each query (category, search parameters,
+result count, duration, and any error) and an **LLM provider attempt** span
+for every primary retry and fallback attempt (provider/model, phase, attempt
+number, duration, and any error). An unsuccessful search is recorded as an
+error even though the pipeline continues with no results for that query.
+Token usage and cost depend on what the provider reports and LangSmith supports.
+
+Tracing is disabled by default; omit the variables or set
+`LANGSMITH_TRACING=false` to disable it. Enabled traces can include graph
+state, ticker, financial data, article content, prompts, model responses,
+and error messages, and are sent to the configured LangSmith service. Only
+enable it for data you are comfortable sending there. API keys are not added
+to the custom span inputs. LangSmith tracing records execution; it does not
+evaluate the accuracy of the report.
 
 ---
 

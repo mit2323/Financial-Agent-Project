@@ -2,6 +2,7 @@ import os
 import re
 from dotenv import load_dotenv
 from tavily import TavilyClient
+from langsmith import traceable
 from agents.utils import filter_recent
 
 # Load TAVILY_API_KEY from .env into the environment.
@@ -84,6 +85,20 @@ def _is_low_quality_content(content: str) -> bool:
     return False
 
 
+@traceable(
+    name="Tavily news search",
+    run_type="tool",
+    process_outputs=lambda result: {"result_count": len(result.get("results", []))} if result is not None else {},
+)
+def _tavily_search(query: str, days: int, max_results: int, category: str) -> dict:
+    # Keep provider exceptions inside this span; the caller handles them so
+    # the research graph can still continue with an empty result.
+    return _client.search(
+        query=query, topic="news", search_depth="advanced",
+        max_results=max_results, days=days,
+    )
+
+
 def _search_news(query: str, days: int = 180, max_results: int = 8, category: str = "general") -> list:
     """
     Runs one Tavily search and normalizes results into our Source shape:
@@ -98,13 +113,7 @@ def _search_news(query: str, days: int = 180, max_results: int = 8, category: st
     filters more to actually choose from.
     """
     try:
-        response = _client.search(
-            query=query,
-            topic="news",             # bias results toward news content specifically
-            search_depth="advanced",  # deeper crawl/ranking, better for niche topics like lawsuits
-            max_results=max_results,
-            days=days,
-        )
+        response = _tavily_search(query, days, max_results, category)
     except Exception as e:
         print(f"[News Agent] query '{query}' failed ({e})")
         return []

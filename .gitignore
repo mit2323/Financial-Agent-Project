@@ -17,3 +17,4 @@ reports/*.md
 # OS/editor noise
 .DS_Store
 Thumbs.db
+.env.docker
